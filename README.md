@@ -1,17 +1,52 @@
-# Antigravity Mobile (2.0 Enhanced Bridge)
+# Antigravity Mobile Bridge (Antigravity 2.0 增强版)
+
+[中文说明](#中文说明) | [English](#english)
 
 > **Based on [AvenalJ/AntigravityMobile](https://github.com/AvenalJ/AntigravityMobile) (MIT License)** — adapted for **Antigravity 2.0** and **non-admin Windows workstations** via `ssh -R` + Tailscale jump host.
 
-### What's Added in This Fork / Build
-- **Antigravity 2.0 DOM Support** (`src/antigravity-dom.mjs`): Updated selectors for `[data-testid="autoscroll-viewport"]`, `[data-testid="user-message"]`, `[data-testid="agent-response"]`, and composer auto-focus before `Input.insertText`.
-- **Sidebar Projects & Chats Switcher** (`public/index.html`, `public/js/navigation.js`): Extracts projects and conversations from the 2.0 sidebar and renders a mobile drawer for one-tap switching.
-- **Mobile Image / File Upload (`📎`)** (`POST /api/chat/upload`, `public/js/chat.js`): Upload screenshots or files straight from your phone browser into local `uploads/` and attach their path to the prompt.
-- **Live Models & Permissions + Quota Env Fast-Path**: Updated model list (`Gemini 4` / `Claude 5.5` / `Orchestrator`), `[data-testid="permissions-selector-trigger"]` support, and `ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN` support in `src/quota-service.mjs`.
-- **Localhost-Only Lock + Non-Admin `ssh -R` Tunnel**: Server binds strictly to `127.0.0.1` (`HOST` env override) instead of `0.0.0.0`. See `scripts/start-bridge.example.ps1` and `scripts/ts_relay.py`.
+---
+
+<a id="中文说明"></a>
+## 中文说明
+
+专为 **Antigravity 2.0 桌面端** 与 **无管理员权限 Windows 电脑** 适配的手机端 Web 控制台，支持在手机浏览器实时对话、切换项目/会话、上传截图、查看模型配额与远程点审批。
+
+### 相比原版的主要增强
+- **Antigravity 2.0 新版 DOM 适配**（`src/antigravity-dom.mjs`、`src/cdp-client.mjs`）：适配 `[data-testid="autoscroll-viewport"]`、`[data-testid="user-message"]`、`[data-testid="agent-response"]` 等新版节点，并在输入消息前自动聚焦输入框。
+- **左侧 `Projects & Chats` 分组抽屉**（`public/index.html`、`public/js/navigation.js`）：抓取桌面端左侧项目分组与会话列表，手机端展开侧边栏即可一键切换会话或新建对话。
+- **手机端发送截图 / 文件（`📎`）**（`POST /api/chat/upload`、`public/js/chat.js`）：支持直接从手机相册/拍照/文件管理器上传到本机 `uploads/`，自动附带本地路径发给 Agent 读取原图。
+- **新版模型与配额直连**（`src/quota-service.mjs`、`src/cdp-client.mjs`）：更新模型列表（`Gemini 4` / `Claude 5.5` / `Orchestrator`）、适配 `[data-testid="permissions-selector-trigger"]`，并支持通过 `ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN` 环境变量秒读实时配额。
+- **只绑本机回环 + 免管理员 `ssh -R` 穿透**（`src/http-server.mjs`、`scripts/`）：服务默认仅监听 `127.0.0.1:5000`（不暴露给局域网 `0.0.0.0`），配合云端轻量 Linux 跳板机（Tailscale）与 `ssh -R` 反向隧道实现仅自己手机可访问。
+
+### 快速部署（无管理员权限 PC + 云机 Tailscale 跳板）
+1. **云端跳板机（Ubuntu 等）**：安装并登录 Tailscale，运行 `TAILSCALE_IP=<你的跳板机Tailscale_IP> python3 scripts/ts_relay.py`（仅监听 Tailscale 内网网卡）。
+2. **本机安装依赖**：
+   ```bash
+   npm install
+   ```
+3. **本机启动**：复制 `scripts/start-bridge.example.ps1` 为 `scripts/start-bridge.local.ps1`（已被 `.gitignore` 忽略），填入你的 `<VM_USER>@<VM_PUBLIC_IP>` 与 `<VM_TAILSCALE_IP>` 后运行；它会自动以 `--remote-debugging-port=9333` 启动 Antigravity、启动 `127.0.0.1:5000` 服务并保持 `ssh -R` 自动重连隧道。
+4. **手机访问与安全**：打开手机 Tailscale，访问 `http://<VM_TAILSCALE_IP>:5000`；强烈建议先在电脑端打开 `http://127.0.0.1:5000/admin` → `Server` 设置 **4–6 位 PIN 码**。
 
 ---
 
-# Antigravity Mobile
+<a id="english"></a>
+## English
+
+### What's Added in This Fork / Build
+- **Antigravity 2.0 DOM Support** (`src/antigravity-dom.mjs`, `src/cdp-client.mjs`): Updated selectors for `[data-testid="autoscroll-viewport"]`, `[data-testid="user-message"]`, `[data-testid="agent-response"]`, and composer auto-focus before `Input.insertText`.
+- **Sidebar Projects & Chats Switcher** (`public/index.html`, `public/js/navigation.js`): Extracts projects and conversations from the 2.0 sidebar and renders a mobile drawer for one-tap switching.
+- **Mobile Image / File Upload (`📎`)** (`POST /api/chat/upload`, `public/js/chat.js`): Upload screenshots or files straight from your phone browser into local `uploads/` and attach their local path to the prompt.
+- **Live Models & Permissions + Quota Env Fast-Path** (`src/quota-service.mjs`, `src/cdp-client.mjs`): Updated model list (`Gemini 4` / `Claude 5.5` / `Orchestrator`), `[data-testid="permissions-selector-trigger"]` support, and `ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN` support.
+- **Localhost-Only Lock + Non-Admin `ssh -R` Tunnel**: Server binds strictly to `127.0.0.1` (`HOST` env override) instead of `0.0.0.0`. See `scripts/start-bridge.example.ps1` and `scripts/ts_relay.py`.
+
+### Quick Start (Non-Admin PC + Tailscale Jump Host)
+1. **Jump Host (Linux VPS with Tailscale)**: Run `TAILSCALE_IP=<YOUR_TAILSCALE_IP> python3 scripts/ts_relay.py` so only your Tailscale peers can reach port `5000`.
+2. **Local PC**: Run `npm install`, copy `scripts/start-bridge.example.ps1` to `scripts/start-bridge.local.ps1`, fill in your jump host details, and run it.
+3. **Phone**: Turn on Tailscale, open `http://<VM_TAILSCALE_IP>:5000`, and set a PIN at `http://127.0.0.1:5000/admin` on your PC.
+
+---
+
+# Antigravity Mobile (Upstream Docs)
 
 Mobile dashboard, native Android app, and full remote control for [Antigravity IDE](https://antigravity.google). Monitor conversations, drive your agent, and see your whole desktop — all from your phone.
 
