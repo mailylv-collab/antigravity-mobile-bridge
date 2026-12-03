@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+
+# Debug/test files
+extra/
+
+# User data (runtime dirs at the repo root only — not nested source packages
+# like the Android `data/` package, which an unanchored `data/` would swallow)
+/data/
+/uploads/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+npm-debug.log*
+
+# IDE
+.vscode/*
+!.vscode/tasks.json
+.idea/
+
+# Temp files
+*.tmp
+*.temp
+
+# Build output (if any)
+dist/
+build/
+.claude/launch.json
+.env
+scripts/start-bridge.local.ps1
