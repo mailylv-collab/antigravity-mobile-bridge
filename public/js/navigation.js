@@ -75,9 +75,11 @@
         // ====================================================================
         // Chat & Sidebar Projects/Conversations
         // ====================================================================
-        async function loadSidebarConversations() {
+        async function loadSidebarConversations(manual = false) {
             const box = document.getElementById('sidebarConvsList');
+            const refreshBtn = document.getElementById('sidebarRefreshBtn');
             if (!box) return;
+            if (manual && refreshBtn) refreshBtn.classList.add('spinning');
             try {
                 const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
                 const res = await fetcher('/api/chat/conversations');
@@ -87,29 +89,71 @@
                 const projects = data.projects || [];
                 box.innerHTML = '';
 
-                // Group conversations by project, preserving project order (including empty collapsed projects)
+                // Group conversations by project, preserving project order & expanded state
                 const groups = new Map();
-                projects.forEach(p => groups.set(p, []));
+                const expandedMap = new Map();
+                projects.forEach(p => {
+                    const name = typeof p === 'string' ? p : p.name;
+                    const exp = typeof p === 'string' ? true : p.expanded !== false;
+                    groups.set(name, []);
+                    expandedMap.set(name, exp);
+                });
                 list.forEach(c => {
                     const p = c.project || 'Conversations';
-                    if (!groups.has(p)) groups.set(p, []);
+                    if (!groups.has(p)) { groups.set(p, []); expandedMap.set(p, true); }
                     groups.get(p).push(c);
                 });
 
                 groups.forEach((items, projName) => {
-                    const hdr = document.createElement('div');
+                    const isExpanded = expandedMap.get(projName) !== false;
+                    const row = document.createElement('div');
+                    row.className = 'sidebar-proj-row';
+
+                    const hdr = document.createElement('button');
+                    hdr.type = 'button';
                     hdr.className = 'sidebar-proj-title';
-                    hdr.textContent = '📁 ' + projName + (items.length === 0 ? ' (collapsed)' : '');
-                    box.appendChild(hdr);
-                    items.forEach(c => {
-                        const btn = document.createElement('button');
-                        btn.className = 'sidebar-conv-btn' + (c.active ? ' active' : '');
-                        btn.textContent = c.title;
-                        btn.title = c.title;
-                        btn.onclick = () => switchSidebarConv(c.id);
-                        box.appendChild(btn);
-                    });
+                    const arrow = projName === 'Conversations' ? '💬' : (isExpanded ? '▾ 📁' : '▸ 📁');
+                    hdr.textContent = `${arrow} ${projName}`;
+                    hdr.title = `${projName}（点击展开/折叠）`;
+                    if (projName !== 'Conversations') {
+                        hdr.onclick = () => toggleSidebarProject(projName);
+                    }
+                    row.appendChild(hdr);
+
+                    const addBtn = document.createElement('button');
+                    addBtn.type = 'button';
+                    addBtn.className = 'sidebar-proj-add';
+                    addBtn.textContent = '+';
+                    addBtn.title = `在 ${projName} 中新开对话`;
+                    addBtn.onclick = (e) => { e.stopPropagation(); newSidebarConv(projName === 'Conversations' ? '' : projName); };
+                    row.appendChild(addBtn);
+
+                    box.appendChild(row);
+                    if (isExpanded) {
+                        items.forEach(c => {
+                            const btn = document.createElement('button');
+                            btn.className = 'sidebar-conv-btn' + (c.active ? ' active' : '');
+                            btn.textContent = c.title;
+                            btn.title = c.title;
+                            btn.onclick = () => switchSidebarConv(c.id);
+                            box.appendChild(btn);
+                        });
+                    }
                 });
+            } catch (e) { /* silent */ } finally {
+                if (refreshBtn) setTimeout(() => refreshBtn.classList.remove('spinning'), 350);
+            }
+        }
+
+        async function toggleSidebarProject(project) {
+            try {
+                const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
+                await fetcher('/api/chat/projects/toggle', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ project })
+                });
+                setTimeout(loadSidebarConversations, 250);
             } catch (e) { /* silent */ }
         }
 
@@ -122,6 +166,7 @@
                     body: JSON.stringify({ id })
                 });
                 switchPanel('chat');
+                if (typeof resetOlderHistory === 'function') resetOlderHistory();
                 if (window.innerWidth < 768 && typeof toggleSidebar === 'function') {
                     const sb = document.getElementById('sidebar');
                     if (sb && sb.classList.contains('expanded')) toggleSidebar();
@@ -133,11 +178,23 @@
             } catch (e) { /* silent */ }
         }
 
-        async function newSidebarConv() {
+        async function newSidebarConv(project = '') {
+            if (typeof showToast === 'function') {
+                showToast(project ? `正在 ${project} 新建对话...` : '正在新建对话...', 'success');
+            }
             try {
                 const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
-                await fetcher('/api/chat/conversations/new', { method: 'POST' });
+                await fetcher('/api/chat/conversations/new', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(project ? { project } : {})
+                });
                 switchPanel('chat');
+                if (typeof resetOlderHistory === 'function') resetOlderHistory();
+                if (window.innerWidth < 768 && typeof toggleSidebar === 'function') {
+                    const sb = document.getElementById('sidebar');
+                    if (sb && sb.classList.contains('expanded')) toggleSidebar();
+                }
                 setTimeout(() => {
                     if (typeof refreshStructuredChat === 'function') refreshStructuredChat();
                     loadSidebarConversations();

@@ -514,7 +514,7 @@ buildInlinedHtml();
 // Serve the inlined HTML for the root page
 app.get('/', (req, res) => {
     if (!cachedInlinedHtml) buildInlinedHtml();
-    res.type('html').send(cachedInlinedHtml);
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate').type('html').send(cachedInlinedHtml);
 });
 
 // Dev endpoint: rebuild cached HTML (useful after editing CSS/JS files)
@@ -1694,13 +1694,202 @@ app.post('/api/chat/conversations/switch', async (req, res) => {
     }
 });
 
-// Start a new conversation
+// Start a new conversation (optionally scoped to a specific project)
 app.post('/api/chat/conversations/new', async (req, res) => {
     try {
-        const ok = await ChatStream.startNewConversation();
+        const { project } = req.body || {};
+        const ok = await ChatStream.startNewConversation(project || '');
         res.json({ success: ok, error: ok ? undefined : 'New Conversation button not found' });
     } catch (e) {
         res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+// Expand or collapse a project in the IDE sidebar
+app.post('/api/chat/projects/toggle', async (req, res) => {
+    try {
+        const { project } = req.body || {};
+        if (!project) return res.status(400).json({ success: false, error: 'project required' });
+        const r = await ChatStream.toggleProject(project);
+        res.json({ success: !!r.found, expanded: r.expanded });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+// List latest 5 background tasks with human-readable titles & status from transcript.jsonl
+app.get('/api/chat/tasks', async (req, res) => {
+    try {
+        let convId = String(req.query.convId || '').trim();
+        if (!convId) {
+            const convs = await ChatStream.getConversations();
+            convId = convs?.activeId || '';
+        }
+        if (!/^[0-9a-f-]{8,64}$/i.test(convId)) {
+            return res.json({ convId: null, tasks: [] });
+        }
+        const { readdir, stat, readFile } = await import('fs/promises');
+        const userHome = process.env.USERPROFILE || process.env.HOME || '';
+        const brainConvDir = join(userHome, '.gemini', 'antigravity', 'brain', convId, '.system_generated');
+        const tasksDir = join(brainConvDir, 'tasks');
+        const transcriptPath = join(brainConvDir, 'logs', 'transcript.jsonl');
+
+        // Parse transcript.jsonl for task titles (toolSummary) and completion status
+        const taskMeta = new Map(); // taskId -> { title, status, exitCode, summary }
+        try {
+            const rawLog = await readFile(transcriptPath, 'utf-8');
+            const pendingCalls = [];
+            for (const line of rawLog.split(/\r?\n/)) {
+                if (!line.trim()) continue;
+                let item;
+                try { item = JSON.parse(line); } catch { continue; }
+                if (item.type === 'PLANNER_RESPONSE' && Array.isArray(item.tool_calls)) {
+                    for (const tc of item.tool_calls) {
+                        if (tc.name === 'run_command') {
+                            let summary = tc.args?.toolSummary || tc.args?.CommandLine || '';
+                            summary = String(summary).replace(/^"|"$/g, '').trim();
+                            pendingCalls.push({ title: summary, cmd: String(tc.args?.CommandLine || '').replace(/^"|"$/g, '') });
+                        }
+                    }
+                }
+                const content = String(item.content || '');
+                // Detect background task launch notice: task id: .../<task-N>
+                const launchMatch = content.match(/task id:\s*[0-9a-f-]+\/(task-\d+)/i);
+                if (launchMatch) {
+                    const tid = launchMatch[1];
+                    const lastCall = pendingCalls[pendingCalls.length - 1];
+                    if (!taskMeta.has(tid)) taskMeta.set(tid, { title: lastCall?.title || tid, status: 'running', summary: '后台运行中...' });
+                }
+                // Detect completion system message
+                const doneMatch = content.match(/Task id "[0-9a-f-]+\/(task-\d+)" (finished with result:|was canceled)/i);
+                if (doneMatch) {
+                    const tid = doneMatch[1];
+                    const existing = taskMeta.get(tid) || { title: tid };
+                    if (/was canceled/i.test(doneMatch[2])) {
+                        existing.status = 'canceled';
+                        existing.summary = '已取消';
+                    } else {
+                        const codeMatch = content.match(/Command exited with code (\d+)/i);
+                        const code = codeMatch ? parseInt(codeMatch[1], 10) : 0;
+                        existing.status = code === 0 ? 'done' : 'failed';
+                        const outMatch = content.split(/Command output:\r?\n/i)[1] || '';
+                        const cleanLines = outMatch.split(/\r?\n/).map(s => s.trim()).filter(s => s && !s.startsWith('Log: file://'));
+                        existing.summary = cleanLines.slice(-2).join(' · ').slice(0, 140) || (code === 0 ? '执行完成 (exit 0)' : `执行失败 (exit ${code})`);
+                    }
+                    taskMeta.set(tid, existing);
+                }
+            }
+        } catch (e) { /* transcript optional */ }
+
+        let files = [];
+        try {
+            files = (await readdir(tasksDir)).filter(f => /^task-\d+\.log$/i.test(f));
+        } catch (e) {
+            return res.json({ convId, tasks: [] });
+        }
+
+        const items = [];
+        for (const f of files) {
+            try {
+                const fp = join(tasksDir, f);
+                const st = await stat(fp);
+                const taskId = f.replace(/\.log$/i, '');
+                const meta = taskMeta.get(taskId) || {};
+                let preview = meta.summary || '';
+                if (!preview) {
+                    const raw = await readFile(fp, 'utf-8');
+                    const lines = raw.trim().split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+                    preview = lines.slice(-2).join(' · ').slice(0, 140) || '(无输出内容)';
+                }
+                items.push({
+                    file: f,
+                    taskId,
+                    title: meta.title || taskId,
+                    status: meta.status || 'done',
+                    size: st.size,
+                    mtimeMs: st.mtimeMs,
+                    updatedAt: st.mtime.toISOString(),
+                    preview
+                });
+            } catch (e) { /* skip */ }
+        }
+        items.sort((a, b) => b.mtimeMs - a.mtimeMs);
+        res.json({ convId, tasks: items.slice(0, 5) });
+    } catch (e) {
+        res.status(500).json({ error: e.message, tasks: [] });
+    }
+});
+
+// Read full content (last 40KB) of a specific task log
+app.get('/api/chat/tasks/:convId/:taskFile', async (req, res) => {
+    try {
+        const { convId, taskFile } = req.params;
+        if (!/^[0-9a-f-]{8,64}$/i.test(convId) || !/^task-\d+\.log$/i.test(taskFile)) {
+            return res.status(400).json({ error: 'Invalid task path' });
+        }
+        const { readFile } = await import('fs/promises');
+        const userHome = process.env.USERPROFILE || process.env.HOME || '';
+        const fp = join(userHome, '.gemini', 'antigravity', 'brain', convId, '.system_generated', 'tasks', taskFile);
+        const raw = await readFile(fp, 'utf-8');
+        const maxChars = 40000;
+        const truncated = raw.length > maxChars;
+        const content = truncated ? '...(truncated earlier output)...\n' + raw.slice(-maxChars) : raw;
+        res.json({ convId, taskFile, truncated, content });
+    } catch (e) {
+        res.status(404).json({ error: 'Task log not found' });
+    }
+});
+
+// Paginated conversation history from transcript.jsonl (for scrolling back to the start)
+app.get('/api/chat/history', async (req, res) => {
+    try {
+        let convId = String(req.query.convId || '').trim();
+        if (!convId) {
+            const convs = await ChatStream.getConversations();
+            convId = convs?.activeId || '';
+        }
+        if (!/^[0-9a-f-]{8,64}$/i.test(convId)) {
+            return res.json({ convId: null, total: 0, startIdx: 0, hasMore: false, messages: [] });
+        }
+        const limit = Math.min(Math.max(parseInt(req.query.limit || '20', 10) || 20, 1), 50);
+        const { readFile } = await import('fs/promises');
+        const userHome = process.env.USERPROFILE || process.env.HOME || '';
+        const logPath = join(userHome, '.gemini', 'antigravity', 'brain', convId, '.system_generated', 'logs', 'transcript.jsonl');
+        const raw = await readFile(logPath, 'utf-8');
+
+        const turns = [];
+        for (const line of raw.split(/\r?\n/)) {
+            if (!line.trim()) continue;
+            let item;
+            try { item = JSON.parse(line); } catch { continue; }
+            const c = String(item.content || '').trim();
+            if (!c) continue;
+            if (item.type === 'USER_INPUT') {
+                const body = c.includes('<USER_REQUEST>') && c.includes('</USER_REQUEST>')
+                    ? c.split('<USER_REQUEST>')[1].split('</USER_REQUEST>')[0].trim()
+                    : c;
+                if (body) turns.push({ role: 'user', text: body });
+            } else if (item.type === 'PLANNER_RESPONSE') {
+                const esc = c.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                const html = '<p>' + esc
+                    .replace(/```([\s\S]*?)```/g, (_, code) => `<pre><code>${code.trim()}</code></pre>`)
+                    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+                    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+                    .replace(/\n{2,}/g, '</p><p>')
+                    .replace(/\n/g, '<br>') + '</p>';
+                turns.push({ role: 'agent', working: false, worked: '', activity: [], text: html, changes: null, actions: [] });
+            }
+        }
+
+        const total = turns.length;
+        let endIdx = req.query.beforeIdx !== undefined ? parseInt(req.query.beforeIdx, 10) : total;
+        if (isNaN(endIdx) || endIdx > total) endIdx = total;
+        if (endIdx < 0) endIdx = 0;
+        const startIdx = Math.max(0, endIdx - limit);
+        const slice = turns.slice(startIdx, endIdx);
+        res.json({ convId, total, startIdx, endIdx, hasMore: startIdx > 0, messages: slice });
+    } catch (e) {
+        res.status(500).json({ error: e.message, total: 0, startIdx: 0, hasMore: false, messages: [] });
     }
 });
 

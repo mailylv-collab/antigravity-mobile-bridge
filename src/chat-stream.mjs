@@ -8,10 +8,12 @@
  */
 
 import WebSocket from 'ws';
+import { readFile } from 'fs/promises';
+import { join } from 'path';
 import * as TelegramBot from './telegram-bot.mjs';
 import * as Config from './config.mjs';
 import { clickElementByXPath, getPreferredWorkspace, candidatePorts } from './cdp-client.mjs';
-import { extractStructured, extractConversations, switchConversation, newConversation } from './antigravity-dom.mjs';
+import { extractStructured, extractConversations, switchConversation, newConversation, toggleProject as domToggleProject } from './antigravity-dom.mjs';
 
 // Notification state tracker (avoids duplicate alerts)
 let lastNotifState = { inputNeeded: false, error: false, dialogError: false };
@@ -68,20 +70,24 @@ async function findTargets() {
             });
             const list = await res.json();
 
-            // Look for webview iframes and workbench pages
+            // Look for webview iframes and workbench pages (skip blank/splash data: pages)
             const matching = list.filter(t =>
-                t.url?.includes('extensionView=true') ||
-                t.url?.includes('workbench.html') ||
-                t.title?.includes('Antigravity') ||
-                t.type === 'page' ||
-                t.type === 'iframe'
+                !t.url?.startsWith('data:') && (
+                    t.url?.includes('extensionView=true') ||
+                    t.url?.includes('workbench.html') ||
+                    t.title?.includes('Antigravity') ||
+                    t.type === 'page' ||
+                    t.type === 'iframe'
+                )
             );
 
-            // Prioritize extensionView=true (chat webview) targets first
+            // Prioritize Antigravity chat / workbench targets before external browser pages
             matching.sort((a, b) => {
-                const aChat = a.url?.includes('extensionView=true') ? 1 : 0;
-                const bChat = b.url?.includes('extensionView=true') ? 1 : 0;
-                return bChat - aChat;
+                const score = (t) =>
+                    (t.url?.includes('extensionView=true') ? 4 : 0) +
+                    (t.title?.includes('Antigravity') ? 2 : 0) +
+                    (t.url?.startsWith('https://127.0.0.1:') ? 1 : 0);
+                return score(b) - score(a);
             });
 
             matching.forEach(t => targets.push({ ...t, port }));
@@ -784,6 +790,7 @@ export async function startChatStream(updateCallback, pollMs = 2000) {
                     if (streamMode === 'structured') {
                         const model = await extractStructured(connection, contextId);
                         if (model && model.found) {
+                            await syncMissingFromTranscript(model, connection, contextId);
                             const hash = hashString(JSON.stringify(model.messages) + (model.prompt ? JSON.stringify(model.prompt) : ''));
                             if (hash !== lastHash) {
                                 lastHash = hash;
@@ -888,6 +895,90 @@ export function isStreaming() {
     return connection !== null && pollInterval !== null;
 }
 
+function plainFingerprint(s) {
+    return String(s || '')
+        .replace(/<[^>]+>/g, '')
+        .replace(/[*_`#>~[\]()]/g, '')
+        .replace(/\s+/g, '')
+        .slice(0, 28);
+}
+
+function mdToSafeHtml(md) {
+    const esc = String(md || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    return esc
+        .replace(/```([\s\S]*?)```/g, (_, code) => `<pre><code>${code.trim()}</code></pre>`)
+        .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+        .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+        .replace(/\n{2,}/g, '</p><p>')
+        .replace(/\n/g, '<br>')
+        .replace(/^/, '<p>')
+        .concat('</p>');
+}
+
+async function syncMissingFromTranscript(model, cdp, contextId) {
+    if (!model || !model.found || !Array.isArray(model.messages)) return model;
+    try {
+        const locRes = await cdp.call('Runtime.evaluate', {
+            expression: 'location.pathname',
+            returnByValue: true,
+            contextId
+        });
+        const m = String(locRes?.result?.value || '').match(/\/c\/([0-9a-f-]{8,64})/i);
+        const convId = m ? m[1] : '';
+        if (!convId) return model;
+
+        const home = process.env.USERPROFILE || process.env.HOME || '';
+        const logPath = join(home, '.gemini', 'antigravity', 'brain', convId, '.system_generated', 'logs', 'transcript.jsonl');
+        const raw = await readFile(logPath, 'utf-8');
+        const tail = raw.length > 400000 ? raw.slice(-400000) : raw;
+        const lines = tail.split(/\r?\n/);
+
+        const turns = [];
+        for (const line of lines) {
+            if (!line.trim()) continue;
+            let item;
+            try { item = JSON.parse(line); } catch { continue; }
+            const c = String(item.content || '').trim();
+            if (!c) continue;
+            if (item.type === 'USER_INPUT') {
+                const body = c.includes('<USER_REQUEST>') && c.includes('</USER_REQUEST>')
+                    ? c.split('<USER_REQUEST>')[1].split('</USER_REQUEST>')[0].trim()
+                    : c;
+                if (body) turns.push({ role: 'user', text: body });
+            } else if (item.type === 'PLANNER_RESPONSE') {
+                turns.push({ role: 'agent', text: c });
+            }
+        }
+        if (turns.length === 0) return model;
+
+        const domFps = model.messages.map(msg => plainFingerprint(msg.text)).filter(Boolean);
+        const lastDomFp = domFps[domFps.length - 1] || '';
+
+        let startIdx = -1;
+        if (lastDomFp) {
+            for (let i = turns.length - 1; i >= 0; i--) {
+                const tfp = plainFingerprint(turns[i].text);
+                if (tfp && (tfp === lastDomFp || tfp.startsWith(lastDomFp.slice(0, 16)) || lastDomFp.startsWith(tfp.slice(0, 16)))) {
+                    startIdx = i + 1;
+                    break;
+                }
+            }
+        }
+        // Only append turns strictly after the last DOM-visible turn (avoid duplicate injection if DOM couldn't match)
+        if (startIdx > 0 && startIdx < turns.length) {
+            const missing = turns.slice(startIdx);
+            for (const t of missing) {
+                if (t.role === 'user') {
+                    model.messages.push({ role: 'user', text: t.text });
+                } else {
+                    model.messages.push({ role: 'agent', working: false, worked: '', activity: [], text: mdToSafeHtml(t.text), changes: null, actions: [] });
+                }
+            }
+        }
+    } catch (e) { /* transcript optional */ }
+    return model;
+}
+
 /**
  * Find the execution context that contains the chat by running the structured
  * extractor against each context (works for Antigravity 2.0, which has no
@@ -896,7 +987,10 @@ export function isStreaming() {
 async function findStructuredContext(cdp) {
     for (const ctx of cdp.contexts) {
         const model = await extractStructured(cdp, ctx.id);
-        if (model && model.found) return { contextId: ctx.id, model };
+        if (model && model.found) {
+            await syncMissingFromTranscript(model, cdp, ctx.id);
+            return { contextId: ctx.id, model };
+        }
     }
     return null;
 }
@@ -986,11 +1080,25 @@ export async function switchToConversation(id) {
 /**
  * Start a new conversation (clicks the IDE's "New Conversation" button).
  */
-export async function startNewConversation() {
+export async function startNewConversation(projectName = '') {
     const doNew = async (cdp) => {
         const found = await findConversationsContext(cdp);
         const ctxId = found ? found.contextId : (await findStructuredContext(cdp))?.contextId;
         if (!ctxId) return false;
+        if (projectName && found?.conv) {
+            // Ensure project is expanded if collapsed, then switch to one of its conversations so Antigravity scopes New Conversation to that project
+            const projObj = (found.conv.projects || []).find(p => (typeof p === 'string' ? p : p.name) === projectName);
+            if (projObj && projObj.expanded === false) {
+                await domToggleProject(cdp, ctxId, projectName);
+                await new Promise(r => setTimeout(r, 300));
+            }
+            const fresh = await extractConversations(cdp, ctxId);
+            const convInProj = (fresh?.conversations || []).find(c => c.project === projectName);
+            if (convInProj) {
+                await switchConversation(cdp, ctxId, convInProj.id);
+                await new Promise(r => setTimeout(r, 250));
+            }
+        }
         return newConversation(cdp, ctxId);
     };
     if (connection) {
@@ -1006,4 +1114,26 @@ export async function startNewConversation() {
         } catch (e) { /* next */ }
     }
     return false;
+}
+
+export async function toggleProject(projectName) {
+    const doToggle = async (cdp) => {
+        const found = await findConversationsContext(cdp);
+        if (!found) return { found: false };
+        return domToggleProject(cdp, found.contextId, projectName);
+    };
+    if (connection) {
+        const r = await doToggle(connection);
+        if (r && r.found) return r;
+    }
+    const targets = await findTargets();
+    for (const target of targets) {
+        try {
+            const cdp = await connectCDP(target.webSocketDebuggerUrl);
+            const r = await doToggle(cdp);
+            cdp.ws.close();
+            if (r && r.found) return r;
+        } catch (e) { /* next */ }
+    }
+    return { found: false };
 }

@@ -1301,10 +1301,10 @@ export async function setModel(modelName) {
                         // but we should still try to find the model button just in case.
                         
                         // Find model selector button (prefer Antigravity 2.0 testid trigger)
+                        const modelKeywords = ['gemini', 'claude', 'gpt', 'opus', 'sonnet', 'flash', 'orchestrator', 'neon', 'carbon', 'hydrogen', 'model'];
                         let modelButton = document.querySelector('[data-testid="model-selector-trigger"]');
                         if (!modelButton) {
                             const allElements = document.querySelectorAll('button, div[role="button"], p, span');
-                            const modelKeywords = ['gemini', 'claude', 'gpt', 'opus', 'sonnet', 'flash', 'orchestrator', 'model'];
                             for (const el of allElements) {
                                 const text = (el.innerText || '').trim().toLowerCase();
                                 if (text.length < 3 || text.length > 60) continue;
@@ -1336,9 +1336,10 @@ export async function setModel(modelName) {
                         // Helper to get normalized text
                         const getNorm = (el) => (el.innerText || el.textContent || '').trim().toLowerCase();
 
-                        // First, look for elements with cursor-pointer (the actual clickable items)
-                        const cursorPointerItems = document.querySelectorAll('[class*="cursor-pointer"]');
-                        console.log('[MobileSetModel] Found', cursorPointerItems.length, 'cursor-pointer elements');
+                        // First, look for menu items inside popup menus, excluding the trigger itself and chat transcript
+                        const cursorPointerItems = [...document.querySelectorAll('[role="menu"] [role="menuitem"], [role="menu"] [role="menuitemradio"], [role="menu"] button, [role="listbox"] [role="option"], [data-radix-popper-content-wrapper] *, [class*="cursor-pointer"]')]
+                            .filter(el => !el.closest('[data-testid="autoscroll-viewport"]') && !el.closest('#antigravity\\.agentSidePanelInputBox') && !el.closest('[data-testid="model-selector-trigger"]') && el.getAttribute('data-testid') !== 'model-selector-trigger');
+                        console.log('[MobileSetModel] Found', cursorPointerItems.length, 'popup candidate elements');
                         
                         for (const item of cursorPointerItems) {
                             const text = getNorm(item);

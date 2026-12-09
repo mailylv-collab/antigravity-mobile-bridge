@@ -13,7 +13,9 @@
 
 ### 相比原版的主要增强
 - **Antigravity 2.0 新版 DOM 适配**（`src/antigravity-dom.mjs`、`src/cdp-client.mjs`）：适配 `[data-testid="autoscroll-viewport"]`、`[data-testid="user-message"]`、`[data-testid="agent-response"]` 等新版节点，并在输入消息前自动聚焦输入框。
-- **左侧 `Projects & Chats` 分组抽屉**（`public/index.html`、`public/js/navigation.js`）：抓取桌面端左侧项目分组与会话列表，手机端展开侧边栏即可一键切换会话或新建对话。
+- **左侧 `Projects & Chats` 分组抽屉**（`public/index.html`、`public/js/navigation.js`）：支持桌面端同步**展开/折叠工作区**、在**指定工作区内 `+` 新开对话**，统一按压/旋转动效并禁用首页旧缓存（`no-store`）。
+- **后台 `Tasks` 抽屉与漏显前台回复同步**（`GET /api/chat/tasks`、`src/chat-stream.mjs`）：展示当前对话最近 5 条后台任务（状态徽章 + 任务说明 + 完整日志），并自动从 `transcript.jsonl` 补齐长对话或后台唤醒后未在桌面 DOM 渲染的前台回复。
+- **历史消息分页回溯与悬浮回底按钮**（`GET /api/chat/history`、`public/js/chat-live.js`）：顶部「↑ 加载更早消息」按需向前翻 20 条直至开头，离开底部时自动浮现「↓ 回到最新消息」按钮。
 - **手机端发送截图 / 文件（`📎`）**（`POST /api/chat/upload`、`public/js/chat.js`）：支持直接从手机相册/拍照/文件管理器上传到本机 `uploads/`，自动附带本地路径发给 Agent 读取原图。
 - **新版模型与配额直连**（`src/quota-service.mjs`、`src/cdp-client.mjs`）：更新模型列表（`Gemini 4` / `Claude 5.5` / `Orchestrator`）、适配 `[data-testid="permissions-selector-trigger"]`，并支持通过 `ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN` 环境变量秒读实时配额。
 - **只绑本机回环 + 免管理员 `ssh -R` 穿透**（`src/http-server.mjs`、`scripts/`）：服务默认仅监听 `127.0.0.1:5000`（不暴露给局域网 `0.0.0.0`），配合云端轻量 Linux 跳板机（Tailscale）与 `ssh -R` 反向隧道实现仅自己手机可访问。
@@ -34,7 +36,9 @@
 
 ### What's Added in This Fork / Build
 - **Antigravity 2.0 DOM Support** (`src/antigravity-dom.mjs`, `src/cdp-client.mjs`): Updated selectors for `[data-testid="autoscroll-viewport"]`, `[data-testid="user-message"]`, `[data-testid="agent-response"]`, and composer auto-focus before `Input.insertText`.
-- **Sidebar Projects & Chats Switcher** (`public/index.html`, `public/js/navigation.js`): Extracts projects and conversations from the 2.0 sidebar and renders a mobile drawer for one-tap switching.
+- **Sidebar Projects & Chats Switcher** (`public/index.html`, `public/js/navigation.js`): Syncs project collapse/expand state with desktop, lets you start a new chat inside a specific project (`+`), adds unified press/spin animations, and disables stale HTML caching (`no-store`).
+- **Background `Tasks` Drawer & Transcript Sync** (`GET /api/chat/tasks`, `src/chat-stream.mjs`): Shows the latest 5 background tasks with status badges and human-readable titles, and auto-backfills foreground replies from `transcript.jsonl` missed by virtual scrolling or background wakeups.
+- **Paginated History & Floating Back-to-Bottom Button** (`GET /api/chat/history`, `public/js/chat-live.js`): Load older messages 20 at a time all the way to the start, with a conditional floating `↓ 回到最新消息` button when scrolled up.
 - **Mobile Image / File Upload (`📎`)** (`POST /api/chat/upload`, `public/js/chat.js`): Upload screenshots or files straight from your phone browser into local `uploads/` and attach their local path to the prompt.
 - **Live Models & Permissions + Quota Env Fast-Path** (`src/quota-service.mjs`, `src/cdp-client.mjs`): Updated model list (`Gemini 4` / `Claude 5.5` / `Orchestrator`), `[data-testid="permissions-selector-trigger"]` support, and `ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN` support.
 - **Localhost-Only Lock + Non-Admin `ssh -R` Tunnel**: Server binds strictly to `127.0.0.1` (`HOST` env override) instead of `0.0.0.0`. See `scripts/start-bridge.example.ps1` and `scripts/ts_relay.py`.

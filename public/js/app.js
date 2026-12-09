@@ -10,6 +10,10 @@ async function init() {
     startChatPolling();
     loadModelsAndModes();
     if (typeof loadSidebarConversations === 'function') loadSidebarConversations();
+    if (typeof refreshTasksList === 'function') {
+        refreshTasksList();
+        setInterval(refreshTasksList, 6000);
+    }
     applyMobileUISettings();
     refreshTaskQueue();
     loadAssistChatHistory();

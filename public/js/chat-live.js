@@ -508,21 +508,112 @@
             } catch (e) { showToast('Network error', 'error'); }
         }
 
-        async function fetchLiveChat() {
+        let olderHistoryMessages = [];
+        let olderHistoryStartIdx = null;
+        let olderHistoryHasMore = true;
+        let olderHistoryConvId = null;
+
+        function fpText(s) {
+            return String(s || '').replace(/<[^>]+>/g, '').replace(/[*_`#>~[\]()]/g, '').replace(/\s+/g, '').slice(0, 28);
+        }
+
+        function updateScrollFab() {
+            const container = document.getElementById('cascade-container');
+            const fab = document.getElementById('scrollToBottomFab');
+            if (!container || !fab) return;
+            const dist = container.scrollHeight - container.scrollTop - container.clientHeight;
+            fab.style.display = dist > 140 ? 'inline-flex' : 'none';
+        }
+
+        function scrollChatToBottom() {
+            const container = document.getElementById('cascade-container');
+            if (!container) return;
+            container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
+            setTimeout(updateScrollFab, 320);
+        }
+
+        async function loadOlderHistory() {
+            const container = document.getElementById('cascade-container');
+            const btn = document.getElementById('loadOlderBtn');
+            if (btn) { btn.disabled = true; btn.textContent = '加载中...'; }
+            try {
+                const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
+                const qs = olderHistoryStartIdx !== null ? `?limit=20&beforeIdx=${olderHistoryStartIdx}` : '?limit=20';
+                const res = await fetcher('/api/chat/history' + qs);
+                if (!res.ok) return;
+                const data = await res.json();
+                if (olderHistoryConvId && olderHistoryConvId !== data.convId) {
+                    olderHistoryMessages = [];
+                }
+                olderHistoryConvId = data.convId || null;
+                const prevHeight = container ? container.scrollHeight : 0;
+                const prevTop = container ? container.scrollTop : 0;
+
+                let incoming = data.messages || [];
+                if (olderHistoryStartIdx === null && window._lastLiveMessages && window._lastLiveMessages.length > 0) {
+                    const firstLiveFp = fpText(window._lastLiveMessages[0].text);
+                    const matchIdx = incoming.findIndex(m => fpText(m.text) === firstLiveFp);
+                    if (matchIdx > 0) {
+                        incoming = incoming.slice(0, matchIdx);
+                        olderHistoryStartIdx = data.startIdx;
+                    } else if (matchIdx === 0 && data.startIdx > 0) {
+                        const res2 = await fetcher(`/api/chat/history?limit=20&beforeIdx=${data.startIdx}`);
+                        if (res2.ok) {
+                            const d2 = await res2.json();
+                            incoming = d2.messages || [];
+                            olderHistoryStartIdx = d2.startIdx;
+                            olderHistoryHasMore = !!d2.hasMore;
+                        }
+                    } else {
+                        olderHistoryStartIdx = data.startIdx;
+                        olderHistoryHasMore = !!data.hasMore;
+                    }
+                } else {
+                    olderHistoryStartIdx = data.startIdx;
+                    olderHistoryHasMore = !!data.hasMore;
+                }
+                if (olderHistoryStartIdx === 0) olderHistoryHasMore = false;
+
+                olderHistoryMessages = [...incoming, ...olderHistoryMessages];
+                lastCascadeHash = null;
+                await fetchLiveChat(true);
+                if (container) {
+                    const delta = container.scrollHeight - prevHeight;
+                    container.scrollTop = prevTop + Math.max(0, delta);
+                    updateScrollFab();
+                }
+            } catch (e) { /* silent */ } finally {
+                if (btn) { btn.disabled = false; }
+            }
+        }
+
+        function resetOlderHistory() {
+            olderHistoryMessages = [];
+            olderHistoryStartIdx = null;
+            olderHistoryHasMore = true;
+            olderHistoryConvId = null;
+        }
+
+        async function fetchLiveChat(preserveScroll = false) {
             if (!chatPollingActive) return;
 
             try {
                 const res = await authFetch(`${serverUrl}/api/chat/structured`);
                 const data = await res.json();
                 const container = document.getElementById('cascade-container');
+                if (container && !container._fabBound) {
+                    container._fabBound = true;
+                    container.addEventListener('scroll', updateScrollFab, { passive: true });
+                }
 
                 if (data.found && data.messages) {
-                    // Hash on message count + last text/activity + pending prompt
+                    window._lastLiveMessages = data.messages;
                     const last = data.messages[data.messages.length - 1] || {};
                     const promptKey = data.prompt ? 'P:' + (data.prompt.question || '') + '|' +
                         (data.prompt.options || []).map(o => o.label).join(',') : '';
                     const artKey = data.artifact ? 'A:' + data.artifact.title + '|' + data.artifact.html.length : '';
-                    const hash = data.messages.length + '|' + (last.text || '').length + '|' +
+                    const hash = olderHistoryMessages.length + ':' + olderHistoryHasMore + '|' +
+                        data.messages.length + '|' + (last.text || '').length + '|' +
                         (last.worked || '') + '|' + (last.actions || []).map(a => a.label).join(',') + '|' + promptKey + '|' + artKey;
                     if (hash === lastCascadeHash) return;
                     lastCascadeHash = hash;
@@ -530,9 +621,8 @@
                     const lastMsg = (data.messages && data.messages[data.messages.length - 1]) || {};
                     window.latestActions = lastMsg.actions || [];
 
-                    const isAtBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
+                    const isAtBottom = !preserveScroll && (container.scrollHeight - container.scrollTop - container.clientHeight < 120);
 
-                    // Update model label if provided
                     if (data.model) {
                         const lbl = document.getElementById('currentModelLabel');
                         if (lbl && lbl.textContent !== data.model) lbl.textContent = data.model;
@@ -540,27 +630,46 @@
 
                     container.innerHTML = '';
 
-                    // artifact banner (tap to open the reader) + live overlay refresh
                     if (data.artifact && data.artifact.open) {
                         container.appendChild(renderArtifactBanner(data.artifact));
                         if (artifactOverlayOpen) openArtifactOverlay(data.artifact);
                     } else if (artifactOverlayOpen) {
-                        closeArtifactOverlay();   // artifact was closed in the IDE
+                        closeArtifactOverlay();
                     }
 
-                    if (data.messages.length === 0 && !data.artifact) {
+                    if (olderHistoryHasMore) {
+                        const topBar = document.createElement('div');
+                        topBar.style.cssText = 'display:flex;justify-content:center;padding:8px 0 4px;';
+                        const olderBtn = document.createElement('button');
+                        olderBtn.id = 'loadOlderBtn';
+                        olderBtn.type = 'button';
+                        olderBtn.textContent = '↑ 加载更早消息';
+                        olderBtn.style.cssText = 'background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.12);color:#94a3b8;border-radius:999px;padding:5px 14px;font-size:12px;cursor:pointer;';
+                        olderBtn.onclick = loadOlderHistory;
+                        topBar.appendChild(olderBtn);
+                        container.appendChild(topBar);
+                    }
+
+                    const liveFps = new Set(data.messages.map(m => fpText(m.text)).filter(Boolean));
+                    const merged = [
+                        ...olderHistoryMessages.filter(m => !liveFps.has(fpText(m.text))),
+                        ...data.messages
+                    ];
+
+                    if (merged.length === 0 && !data.artifact) {
                         container.innerHTML = `<div class="chat-empty"><span>No messages yet</span></div>`;
                     } else {
                         const frag = document.createDocumentFragment();
-                        data.messages.forEach(m => frag.appendChild(renderMessage(m)));
+                        merged.forEach(m => frag.appendChild(renderMessage(m)));
                         container.appendChild(frag);
                     }
 
-                    // pending multiple-choice prompt (sticks to the end)
                     if (data.prompt) container.appendChild(renderPrompt(data.prompt));
 
                     if (isAtBottom) {
-                        setTimeout(() => { container.scrollTop = container.scrollHeight; }, 60);
+                        setTimeout(() => { container.scrollTop = container.scrollHeight; updateScrollFab(); }, 60);
+                    } else {
+                        setTimeout(updateScrollFab, 60);
                     }
                 } else if (data.error) {
                     if (lastCascadeHash !== 'err:' + data.error) {
@@ -591,6 +700,96 @@
             if (chatPollingActive) {
                 const interval = parseInt(document.getElementById('refreshInterval').value) || 2000;
                 chatPollTimer = setInterval(fetchLiveChat, interval);
+            }
+        }
+
+        // ====================================================================
+        // Background Tasks Result Drawer
+        // ====================================================================
+        let currentTaskConvId = null;
+        let currentTaskFile = null;
+
+        function toggleTasksPanel(forceState) {
+            const box = document.getElementById('tasksDrawer');
+            if (!box) return;
+            const show = typeof forceState === 'boolean' ? forceState : (box.style.display === 'none' || !box.style.display);
+            box.style.display = show ? 'flex' : 'none';
+            if (show) {
+                backToTasksList();
+                refreshTasksList();
+            }
+        }
+
+        function backToTasksList() {
+            const list = document.getElementById('tasksListBody');
+            const viewer = document.getElementById('taskLogViewer');
+            if (list) list.style.display = 'flex';
+            if (viewer) viewer.style.display = 'none';
+        }
+
+        async function refreshTasksList(manual = false) {
+            const chip = document.getElementById('tasksChipLabel');
+            const list = document.getElementById('tasksListBody');
+            const refreshBtn = document.getElementById('tasksRefreshBtn');
+            if (manual && refreshBtn) refreshBtn.classList.add('spinning');
+            try {
+                const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
+                const res = await fetcher('/api/chat/tasks');
+                if (!res.ok) return;
+                const data = await res.json();
+                const tasks = data.tasks || [];
+                currentTaskConvId = data.convId || null;
+                if (chip) chip.textContent = tasks.length > 0 ? `Tasks (${tasks.length})` : 'Tasks';
+                if (!list) return;
+                list.innerHTML = '';
+                if (tasks.length === 0) {
+                    list.innerHTML = '<div style="padding:12px;text-align:center;color:var(--text-muted,#8b93a7);font-size:12px;">当前会话暂无后台 Task 记录</div>';
+                    return;
+                }
+                const badgeMap = { done: '✅', failed: '❌', running: '⏳', canceled: '⏹' };
+                tasks.forEach(t => {
+                    const item = document.createElement('button');
+                    item.type = 'button';
+                    item.style.cssText = 'text-align:left;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:9px 10px;cursor:pointer;color:inherit;display:flex;flex-direction:column;gap:4px;transition:transform 0.14s ease,background-color 0.14s ease;';
+                    const timeStr = new Date(t.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                    const badge = badgeMap[t.status] || '✅';
+                    const title = t.title || t.taskId;
+                    item.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;font-weight:600;color:#e2e8f0;"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${badge} ${escapeHtml(title)}</span><span style="flex:0 0 auto;color:var(--text-muted,#8b93a7);font-weight:400;font-size:11px;">${timeStr}</span></div><div style="font-size:11px;color:var(--text-secondary,#94a3b8);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(t.preview)}</div>`;
+                    item.onclick = () => openTaskLog(data.convId, t.file);
+                    list.appendChild(item);
+                });
+            } catch (e) { /* silent */ } finally {
+                if (refreshBtn) setTimeout(() => refreshBtn.classList.remove('spinning'), 350);
+            }
+        }
+
+        async function openTaskLog(convId, file) {
+            currentTaskConvId = convId;
+            currentTaskFile = file;
+            const list = document.getElementById('tasksListBody');
+            const viewer = document.getElementById('taskLogViewer');
+            const nameEl = document.getElementById('taskLogFileName');
+            const pre = document.getElementById('taskLogContent');
+            if (list) list.style.display = 'none';
+            if (viewer) viewer.style.display = 'flex';
+            if (nameEl) nameEl.textContent = file;
+            if (pre) pre.textContent = '加载中...';
+            await reloadCurrentTaskLog();
+        }
+
+        async function reloadCurrentTaskLog() {
+            if (!currentTaskConvId || !currentTaskFile) return;
+            const pre = document.getElementById('taskLogContent');
+            try {
+                const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
+                const res = await fetcher(`/api/chat/tasks/${encodeURIComponent(currentTaskConvId)}/${encodeURIComponent(currentTaskFile)}`);
+                const data = await res.json();
+                if (pre) {
+                    pre.textContent = data.content || '(空日志)';
+                    pre.scrollTop = pre.scrollHeight;
+                }
+            } catch (e) {
+                if (pre) pre.textContent = '读取失败: ' + e.message;
             }
         }
 

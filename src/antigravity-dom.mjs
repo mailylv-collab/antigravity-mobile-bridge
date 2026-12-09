@@ -405,17 +405,33 @@ const CONVERSATIONS_SCRIPT = `(() => {
                     if (id && title) {
                         conversations.push({ id, title, project, active: isSelected });
                     }
+                } else if (node.getAttribute('data-testid') === 'project-header') {
+                    const t = (node.innerText || '').trim().split('\\n')[0].trim();
+                    const isExp = node.getAttribute('aria-expanded') === 'true';
+                    if (t && t.length <= 80) {
+                        currentProject = t;
+                        if (!seenProj.has(currentProject)) {
+                            seenProj.add(currentProject);
+                            projects.push({ name: currentProject, expanded: isExp });
+                        }
+                    }
                 } else if (node.tagName === 'BUTTON' && !node.closest('[data-testid="conversation-row-sidebar"]')) {
                     const cls = (node.className || '').toString();
                     const t = (node.innerText || '').trim().split('\\n')[0].trim();
                     if (!t || t.length > 60) continue;
-                    if (/^(Projects|See all)/i.test(t)) continue;
+                    if (/^(Projects|See all|See less)/i.test(t)) continue;
                     if (t === 'Conversations') {
                         currentProject = 'Conversations';
-                        if (!seenProj.has(currentProject)) { seenProj.add(currentProject); projects.push(currentProject); }
+                        if (!seenProj.has(currentProject)) {
+                            seenProj.add(currentProject);
+                            projects.push({ name: currentProject, expanded: true });
+                        }
                     } else if (cls.includes('py-1.5')) {
                         currentProject = t;
-                        if (!seenProj.has(currentProject)) { seenProj.add(currentProject); projects.push(currentProject); }
+                        if (!seenProj.has(currentProject)) {
+                            seenProj.add(currentProject);
+                            projects.push({ name: currentProject, expanded: node.getAttribute('aria-expanded') !== 'false' });
+                        }
                     }
                 }
             }
@@ -518,6 +534,25 @@ export async function newConversation(cdp, contextId) {
         });
         return !!result.result?.value?.found;
     } catch (e) { return false; }
+}
+
+export async function toggleProject(cdp, contextId, projectName) {
+    const script = `(() => {
+        const target = ${JSON.stringify(projectName)};
+        const hdr = [...document.querySelectorAll('[data-testid="project-header"]')].find(
+            el => (el.innerText || '').trim().split('\\n')[0].trim() === target
+        );
+        if (!hdr) return { found: false };
+        const before = hdr.getAttribute('aria-expanded') === 'true';
+        hdr.click();
+        return { found: true, expanded: !before };
+    })()`;
+    try {
+        const result = await cdp.call('Runtime.evaluate', {
+            expression: script, returnByValue: true, contextId,
+        });
+        return result.result?.value || { found: false };
+    } catch (e) { return { found: false }; }
 }
 
 /**
